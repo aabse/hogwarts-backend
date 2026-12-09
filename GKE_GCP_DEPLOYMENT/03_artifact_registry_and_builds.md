@@ -385,14 +385,28 @@ docker buildx build --platform linux/amd64 \
   --push .
 ```
 
-**Development build (`-SNAPSHOT` version).** A single tag, with the SHA included:
+Note that the two `-t` flags produce **two separate tags** on the same image (`:1.4.0` and `:a1b2c3d`), not a combined one. With immutable tags (section 4.5), a second build with the same `$WIZARD_VERSION` fails because that tag already exists. That is intended for releases, and it is why this command must not be used with a `-SNAPSHOT` version.
+
+**Development build (`-SNAPSHOT` version).** A single tag, with the SHA appended to the version, so every commit gets its own tag (e.g. `wizard-service:1.5.0-SNAPSHOT.a1b2c3d`).
+
+Via buildpacks (section 3):
 
 ```bash
-# E.g.: wizard-service:1.5.0-SNAPSHOT.a1b2c3d
 cd wizard-service
 gcloud builds submit --pack image="$WIZARD_IMAGE:$WIZARD_VERSION.$GIT_SHA"
 cd ..
 ```
+
+Via Dockerfile (section 3-bis):
+
+```bash
+docker buildx build --platform linux/amd64 \
+  -f wizard-service/Dockerfile \
+  -t "$WIZARD_IMAGE:$WIZARD_VERSION.$GIT_SHA" \
+  --push .
+```
+
+Commit your changes and re-export `GIT_SHA` before each development build. The variable keeps the value from when it was exported, so reusing it after a new commit would try to publish an existing tag again and be rejected.
 
 For `inventory-service` and `duel-service` the pattern is the same, with `$INVENTORY_IMAGE`/`$INVENTORY_VERSION` and `$DUEL_IMAGE`/`$DUEL_VERSION`. Only publish the services that have a new release.
 
