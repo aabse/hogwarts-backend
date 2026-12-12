@@ -35,6 +35,7 @@ flowchart TD
     09 --> 10["10 · Observability"]
     10 --> 11["11 · Production checklist and costs"]
     04 -.visual companion.-> 12["12 · Dockerfile→GKE diagram"]
+    04 -.automate 03 + 04.-> 13["13 · CI/CD with GitHub Actions"]
 ```
 
 1. `00_local_prerequisites_and_tools.md`
@@ -50,3 +51,5 @@ flowchart TD
 11. `11_production_checklist_and_costs.md`
 
 Companion diagram (optional): `12_flow_diagram_dockerfile_artifact_registry_gke.md` — a visual summary of the path `Dockerfile` → `docker push` to Artifact Registry → deploy to GKE.
+
+Automation (optional, after `04`): `13_continuous_integration_github_actions.md` — Continuous Integration with GitHub Actions and automatic deployment to the dev GKE cluster on every merge into `develop`.
