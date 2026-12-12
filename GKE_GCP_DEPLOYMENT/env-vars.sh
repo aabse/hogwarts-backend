@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Environment variables used by the GKE_GCP_DEPLOYMENT guides
-# Source: see each guide (00 to 12)
+# Source: see each guide (00 to 13)
 
 # Project and region
 export PROJECT_ID="hogwarts-backend-dev"
@@ -28,6 +28,13 @@ if [ -n "$REPO_ROOT" ]; then
   export DUEL_VERSION="$(grep '^version=' "$REPO_ROOT/duel-service/gradle.properties" | cut -d= -f2)"
   export GIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
 fi
+
+# CI/CD with GitHub Actions + Workload Identity Federation (see 13_continuous_integration_github_actions.md)
+#export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+export GITHUB_REPO="aabse/hogwarts-backend"
+export CI_SA="github-deployer@$PROJECT_ID.iam.gserviceaccount.com"
+export WIF_POOL="github-pool"
+export WIF_PROVIDER="github-provider"
 
 # Cloud SQL
 #export INSTANCE_ID="hogwarts-postgres"

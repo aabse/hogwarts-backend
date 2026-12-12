@@ -1,0 +1,164 @@
+name: CD develop
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:                 # manual re-run from the Actions tab
+
+permissions:
+  contents: read
+  id-token: write                    # required to obtain the OIDC token (Workload Identity Federation)
+
+concurrency:
+  group: cd-develop
+  cancel-in-progress: false          # never cancel a deployment halfway through
+
+env:
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  AR_REPO: ${{ vars.GCP_AR_REPO }}
+  CLUSTER_NAME: ${{ vars.GKE_CLUSTER }}
+
+jobs:
+  # 1) Re-validate the code that is now in develop
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew check --no-daemon
+
+  # 2) Decide which microservices changed
+  changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          # Root files are shared by all modules (multi-project build):
+          # a change there rebuilds the three services.
+          filters: |
+            wizard-service:
+              - 'wizard-service/**'
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
+              - 'config/**'
+            inventory-service:
+              - 'inventory-service/**'
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
+              - 'config/**'
+            duel-service:
+              - 'duel-service/**'
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
+              - 'config/**'
+
+  # 3) Build, publish and deploy each changed service (in parallel)
+  deploy:
+    name: Deploy ${{ matrix.service }}
+    needs: [test, changes]
+    if: needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: development
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute image and tag
+        id: meta
+        run: |
+          VERSION=$(grep '^version=' "${{ matrix.service }}/gradle.properties" | cut -d= -f2)
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/${{ matrix.service }}"
+          TAG="$VERSION.$SHORT_SHA"
+          if [[ "$VERSION" != *-SNAPSHOT ]]; then
+            echo "::warning::${{ matrix.service }} is on $VERSION (not a SNAPSHOT) in develop; check the release flow (guide 03 §4.6)"
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"     >> "$GITHUB_OUTPUT"
+          echo "ref=$IMAGE:$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+
+      - name: Check whether the tag already exists
+        id: exists
+        run: |
+          if gcloud artifacts docker images describe "${{ steps.meta.outputs.ref }}" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Image ${{ steps.meta.outputs.ref }} already exists (immutable tags): skipping the build"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .                                   # repo root (multi-project build)
+          file: ${{ matrix.service }}/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.ref }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.CLUSTER_NAME }}
+          location: ${{ env.REGION }}
+
+      - name: Deploy (rolling update)
+        run: |
+          SVC="${{ matrix.service }}"
+          kubectl set image "deployment/$SVC" "$SVC=${{ steps.meta.outputs.ref }}"
+          kubectl annotate "deployment/$SVC" \
+            kubernetes.io/change-cause="CD develop: $GITHUB_SHA (run $GITHUB_RUN_ID)" --overwrite
+          if ! kubectl rollout status "deployment/$SVC" --timeout=5m; then
+            echo "::error::Rollout of $SVC failed; rolling back to the previous revision"
+            kubectl rollout undo "deployment/$SVC"
+            exit 1
+          fi
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.service }}"
+            echo "- Image: \`${{ steps.meta.outputs.ref }}\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Running now: \`$(kubectl get deployment ${{ matrix.service }} -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || echo 'n/a')\`"
+          } >> "$GITHUB_STEP_SUMMARY"
