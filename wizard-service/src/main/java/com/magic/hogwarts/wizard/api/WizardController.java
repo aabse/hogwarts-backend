@@ -46,7 +46,7 @@ public class WizardController {
   public Page<WizardDTO> getAll(
       @RequestParam(required = false) String house,
       @RequestParam(required = false) String name,
-      @PageableDefault(size = 10) Pageable pageable) {
+      @PageableDefault(size = 20) Pageable pageable) {
     return service.list(house, name, pageable);
   }
 
